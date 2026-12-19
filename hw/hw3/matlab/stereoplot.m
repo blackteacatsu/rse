@@ -1,8 +1,8 @@
 %addpath /home/ge151/matlab/gmt
-imname='m0806185';
+imname='../m0806185';
 
 disp('Reading data...')
-[x,y,z]=grdread2('dm270_1626.grd');
+[x,y,z]=grdread2('../dm270_1626.grd');
 z=z.*1000;
 
 geo=load([imname,'.tfw']);
