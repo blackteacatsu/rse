@@ -217,12 +217,13 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-#macOS
+# Ignore macOS file triage residual
 .DS_Store
 
-# Large Resource Files
-static
-hw4/project
 
-# ignore practice problem sets
-hw2_arcpro 
+# Ignore large files & null assignments
+static
+hw2_*
+## Ignore arcgis project resource files
+*/project 
+project/firms_modis_daily_fires
