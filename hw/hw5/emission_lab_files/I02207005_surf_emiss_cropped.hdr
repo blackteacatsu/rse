@@ -1,0 +1,26 @@
+ENVI
+description = {
+  Create New File Result [Mon Apr 2 11:25:00 2007]}
+samples = 260
+lines   = 1800
+bands   = 7
+header offset = 0
+file type = ENVI Standard
+data type = 4
+interleave = bsq
+sensor type = Unknown
+byte order = 0
+x start = 41
+y start = 2701
+wavelength units = Micrometers
+pixel size = {1.00000000e+00, 1.00000000e+00, units=Meters}
+band names = {
+ Resize (Band 3:I02207005_rematm_envi), 
+ Resize (Band 4:I02207005_rematm_envi), 
+ Resize (Band 5:I02207005_rematm_envi), 
+ Resize (Band 6:I02207005_rematm_envi), 
+ Resize (Band 7:I02207005_rematm_envi), 
+ Resize (Band 8:I02207005_rematm_envi), 
+ Resize (Band 9:I02207005_rematm_envi)}
+wavelength = {
+  7.930000,  8.560000,  9.350000, 10.210000, 11.040000, 11.790000, 12.570000}
