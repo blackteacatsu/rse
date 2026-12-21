@@ -267,10 +267,20 @@ def plot_coverage():
                 ).all(axis=0)
 
                 ax=axes[row, col]
+
+                ax.imshow(
+                    valid,
+                    cmap='gray',
+                    interpolation='nearest',
+                    vmin=0,
+                    vmax=1,
+                )
+
                 ax.set_title(
                     f'{date} | {suffix}\n'
                     f'Valid: {valid.mean()*200:.2f}%'
                 )
+
                 ax.axis('off')
 
     plt.tight_layout()
@@ -344,7 +354,7 @@ def plot_coverage():
 
 
 if __name__ == '__main__':
-    process_acquisitions()
+    # process_acquisitions()
     plot_coverage()
 
     #calculate_changes
