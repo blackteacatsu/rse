@@ -12,8 +12,12 @@ import rioxarray as rxr
 from pathlib import Path
 from esa_snappy import ProductIO, GPF, HashMap, jpy
 
+
 Integer=jpy.get_type("java.lang.Integer")
 Runtime=jpy.get_type("java.lang.Runtime")
+File=jpy.get_type("java.io.File")
+ProgressMonitor=jpy.get_type("com.bc.ceres.core.ProgressMonitor")
+
 
 runtime=Runtime.getRuntime()
 
@@ -22,7 +26,7 @@ print(f"Allocated heap: {runtime.totalMemory() / 1024**3:.2f} GB")
 print(f"Free heap: {runtime.freeMemory() / 1024**3:.2f} GB")
 
 data_dir=Path("./esa_sentinel_1_grd/sentinel1_downloads")
-output_dir=Path("./esa_sentinel_1_grd/processed_slices")
+output_dir=Path("./esa_sentinel_1_grd/gpf_test")
 output_dir.mkdir(parents=True, exist_ok=True)
 
 acquisitions={
@@ -30,7 +34,9 @@ acquisitions={
     "20241006": ["0773", "F476", "4FE9"],
 }
 
+
 files_by_date={}
+
 
 for date, suffixes in acquisitions.items():
     files=sorted(
@@ -224,10 +230,12 @@ def process_acquisitions():
                 print("Bands:", list(processed.getBandNames()))
                 print("Writing GeoTIFF...", flush=True)
 
-                ProductIO.writeProduct(
+                GPF.writeProduct(
                     processed,
                     str(temporary.resolve()),
-                    "GeoTIFF-BigTIFF"
+                    "GeoTIFF-BigTIFF",
+                    False,
+                    ProgressMonitor.NULL
                 )
 
                 temporary.replace(output)
@@ -354,8 +362,13 @@ def plot_coverage():
 
 
 if __name__ == '__main__':
-    # process_acquisitions()
-    plot_coverage()
+
+    files_by_date={
+        "20240608": [files_by_date["20240608"][1]]
+    }
+    
+    process_acquisitions()
+    #plot_coverage()
 
     #calculate_changes
 
