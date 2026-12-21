@@ -28,7 +28,8 @@ print(f"Allocated heap: {runtime.totalMemory() / 1024**3:.2f} GB")
 print(f"Free heap: {runtime.freeMemory() / 1024**3:.2f} GB")
 
 data_dir=Path("./esa_sentinel_1_grd/sentinel1_downloads")
-output_dir=Path("./esa_sentinel_1_grd/processed_sar")
+
+output_dir=Path("./esa_sentinel_1_grd/processed_gpf")
 output_dir.mkdir(parents=True, exist_ok=True)
 
 acquisitions={
@@ -82,6 +83,7 @@ def preprocess(files, products:list):
 
     sources=[]
 
+    # Step 1: Thermal noise removal for individual slices
     for file in files:
         print(f'Reading {file.name}', flush=True)
 
@@ -91,20 +93,22 @@ def preprocess(files, products:list):
             raise RuntimeError(f'Cannot read {file}')
         products.append(product)
         
-        # Thermal noise remove before slice assembly
+       
         denoised=snap_operator(
             'ThermalNoiseRemoval',
-            orbit
+            product
         )
         products.append(denoised)
         sources.append(denoised)
-    
+
+    # Step 2: Slice assembly
     source_array=jpy.array(
         'org.esa.snap.core.datamodel.Product',
         sources
     )
 
     print('Assembling slices...', flush=True)
+
     assembled=GPF.createProduct(
         'SliceAssembly',
         HashMap(),
@@ -118,21 +122,23 @@ def preprocess(files, products:list):
         assembled.getSceneRasterHeight()
     )
 
-    # Apply orbit-file
+    # Step 3: Apply precise orbit
     orbit = snap_operator(
         'Apply-Orbit-File',
-        product
+        assembled
     )
     products.append(orbit)
 
+    # Step 4: Radiometric calibration
     calibrated = snap_operator(
         'Calibration',
-        denoised,
+        orbit,
         outputSigmaBand=True,
         selectedPolarisations='VV,VH'
     )
     products.append(calibrated)
 
+    # Step 5: Speckle filtering
     filtered = snap_operator(
         'Speckle-Filter',
         calibrated,
@@ -142,6 +148,7 @@ def preprocess(files, products:list):
     )
     products.append(filtered)
 
+    # Step 6: Range_Doppler terrrain correction
     corrected = snap_operator(
         "Terrain-Correction",
         filtered,
@@ -181,7 +188,7 @@ def process_acquisitions():
 
             GPF.writeProduct(
                 processed, 
-                str(temporary.resolve()),
+                File(str(temporary.resolve())),
                 "GeoTIFF-BigTIFF",
                 False,
                 ProgressMonitor.NULL
@@ -197,126 +204,134 @@ def process_acquisitions():
             for product in reversed(products):
                 product.dispose()
             products.clear()
-            gc.collect
+            gc.collect()
 
 
 def plot_coverage():
     import rasterio
     import matplotlib.pyplot as plt
 
-    fig, axes=plt.subplots(2, 3, figsize=(15,9))
+    fig, axes=plt.subplots(
+        1, len(files_by_date), 
+        figsize=(12,9),
+        squeeze=False
+    )
 
-    for row, (date, suffixes) in enumerate(acquisitions.items()):
+    #for row, (date, suffixes) in enumerate(acquisitions.items()):
 
-        for col, suffix in enumerate(suffixes):
+    for col, suffix in enumerate(suffixes):
 
-            file=output_dir / f'S1A_{date}_{suffix}.tif'
+        file=output_dir / f'S1A_{date}_{suffix}.tif'
 
-            with rasterio.open(file) as src:
-                data=src.read(
-                    out_shape=(src.count, src.height // 30, src.width // 30),
-                    masked=True
-                ).filled(np.nan)
+        with rasterio.open(file) as src:
+            data=src.read(
+                out_shape=(src.count, src.height // 30, src.width // 30),
+                masked=True
+            ).filled(np.nan)
 
-                valid=(
-                    np.isfinite(data) & (data > 0)
-                ).all(axis=0)
+            valid=(
+                np.isfinite(data) & (data > 0)
+            ).all(axis=0)
 
-                ax=axes[row, col]
+            ax=axes[0, col]
 
-                ax.imshow(
-                    valid,
-                    cmap='gray',
-                    interpolation='nearest',
-                    vmin=0,
-                    vmax=1,
-                )
+            ax.imshow(
+                valid,
+                cmap='gray',
+                interpolation='nearest',
+                vmin=0,
+                vmax=1,
+            )
 
-                ax.set_title(
-                    f'{date} | {suffix}\n'
-                    f'Valid: {valid.mean()*200:.2f}%'
-                )
+            ax.set_title(
+                f'{date} | {suffix}\n'
+                f'Valid: {valid.mean()*100:.2f}%'
+            )
 
-                ax.axis('off')
+            ax.axis('off')
 
     plt.tight_layout()
-    plt.savefig(output_dir / 'coverage_check.png', dpi=200)
+    plt.savefig(
+        output_dir / 'coverage_check.png', 
+        dpi=200, 
+        bbox_inches='tight'
+    )
     plt.show()
 
 
-# def calculate_changes()-> None:
-#     from dask.diagnostics import ProgressBar
-#     from dask.utils import SerializableLock
+def calculate_changes()-> None:
+    from dask.diagnostics import ProgressBar
+    from dask.utils import SerializableLock
     
-#     # pre_file=output_dir/'S1A_20240608_VV_VH.tif'
-#     # post_file=output_dir/'S1A_20241006_VV_VH.tif'
-#     delta_file=output_dir / 'S1A_2024_Jun_Oct_delta_dB_VV_VH.tif'
+    pre_file=output_dir/'S1A_20240608_VV_VH.tif'
+    post_file=output_dir/'S1A_20241006_VV_VH.tif'
+    delta_file=output_dir / 'S1A_2024_Jun_Oct_delta_dB_VV_VH.tif'
 
-#     chunks={'x':2048, 'y':2048}
+    chunks={'x':2048, 'y':2048}
 
-#     with(
-#         rxr.open_rasterio(pre_file, masked=True, chunks=chunks)as pre, 
-#         rxr.open_rasterio(post_file, masked=True, chunks=chunks) as post,
-#     ):
+    with(
+        rxr.open_rasterio(pre_file, masked=True, chunks=chunks)as pre, 
+        rxr.open_rasterio(post_file, masked=True, chunks=chunks) as post,
+    ):
 
-#         # print(f'Pre-Fire CRS: {pre.rio.crs}, Post-Fire CRS: {post.rio.crs}')
-#         # print(f'Pre-Fire Resolution: {post.rio.resolution()}, Post-Fire Resolution: {post.rio.resolution()}')
+        # print(f'Pre-Fire CRS: {pre.rio.crs}, Post-Fire CRS: {post.rio.crs}')
+        # print(f'Pre-Fire Resolution: {post.rio.resolution()}, Post-Fire Resolution: {post.rio.resolution()}')
 
-#         if pre.rio.crs != post.rio.crs:
-#             raise ValueError('CRS mismatch')
+        if pre.rio.crs != post.rio.crs:
+            raise ValueError('CRS mismatch')
 
-#         if not np.allclose(pre.rio.resolution(), post.rio.resolution()):
-#             raise ValueError('Resolution mismatch')
+        if not np.allclose(pre.rio.resolution(), post.rio.resolution()):
+            raise ValueError('Resolution mismatch')
 
-#         if pre.attrs.get('long_name') != post.attrs.get('long_name'):
-#             raise ValueError('Band order mismatch')
+        if pre.attrs.get('long_name') != post.attrs.get('long_name'):
+            raise ValueError('Band order mismatch')
 
-#         pre, post=xr.align(pre, post, join='inner')
+        pre, post=xr.align(pre, post, join='inner')
 
-#         if pre.sizes['x']==0 or pre.sizes['y']==0:
-#             raise ValueError('Raster grids do not align, & requires reprojection')
+        if pre.sizes['x']==0 or pre.sizes['y']==0:
+            raise ValueError('Raster grids do not align, & requires reprojection')
 
-#         # post=post.rio.reproject_match(pre)
-#         # assert isinstance(post, xr.DataArray)
+        # post=post.rio.reproject_match(pre)
+        # assert isinstance(post, xr.DataArray)
 
-#         valid=(
-#             (pre>0)&
-#             (post>0)&
-#             np.isfinite(pre)&
-#             np.isfinite(post)
-#         ).all(dim='band')
+        valid=(
+            (pre>0)&
+            (post>0)&
+            np.isfinite(pre)&
+            np.isfinite(post)
+        ).all(dim='band')
 
-#         # pre=pre.where(valid)
-#         # post=post.where(valid)
+        # pre=pre.where(valid)
+        # post=post.where(valid)
 
-#         pre_db=10*np.log10(pre.where(valid))
-#         post_db=10*np.log10(post.where(valid))
+        pre_db=10*np.log10(pre.where(valid))
+        post_db=10*np.log10(post.where(valid))
 
-#         delta_db= (post_db - pre_db).astype('float32')
-#         delta_db=delta_db.rio.write_nodata(np.nan)
+        delta_db= (post_db - pre_db).astype('float32')
+        delta_db=delta_db.rio.write_nodata(np.nan)
         
-#         with ProgressBar():
-#             delta_db.rio.to_raster(
-#                 delta_file,
-#                 driver='GTiff',
-#                 compress='DEFLATE',
-#                 predictor=3,
-#                 tiled=True,
-#                 BIGTIFF='YES',
-#                 lock=SerializableLock()
-#             )
-#         pre.close()
-#         post.close()
+        with ProgressBar():
+            delta_db.rio.to_raster(
+                delta_file,
+                driver='GTiff',
+                compress='DEFLATE',
+                predictor=3,
+                tiled=True,
+                BIGTIFF='YES',
+                lock=SerializableLock()
+            )
+        pre.close()
+        post.close()
 
 
 if __name__ == '__main__':
 
     files_by_date={
-        "20240608": [files_by_date["20240608"][1]]
+        "20240608": files_by_date["20240608"]
     }
     
     process_acquisitions()
-    #plot_coverage()
+    plot_coverage()
     #virtual_mosaic()
     #calculate_changes()
 
