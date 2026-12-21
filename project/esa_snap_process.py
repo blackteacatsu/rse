@@ -22,7 +22,7 @@ print(f"Allocated heap: {runtime.totalMemory() / 1024**3:.2f} GB")
 print(f"Free heap: {runtime.freeMemory() / 1024**3:.2f} GB")
 
 data_dir=Path("./esa_sentinel_1_grd/sentinel1_downloads")
-output_dir=Path("./esa_sentinel_1_grd/processed_sar")
+output_dir=Path("./esa_sentinel_1_grd/processed_slices")
 output_dir.mkdir(parents=True, exist_ok=True)
 
 acquisitions={
@@ -70,63 +70,62 @@ def check_memory():
     print(f'Free: {runtime.freeMemory()/gb:.2f} GiB')
 
 
-def preprocess(files, products:list):
-    sources=[]
+def preprocess(file, products:list):
 
-    for file in files:
-        print(f'Reading {file.name}', flush=True)
+    print(f'Reading {file.name}', flush=True)
 
-        product=ProductIO.readProduct(str(file.resolve()))
+    #sources=[]
 
-        if product is None:
-            raise RuntimeError(f'Cannot read {file}')
+    product=ProductIO.readProduct(str(file.resolve()))
 
-        products.append(product)
+    if product is None:
+        raise RuntimeError(f'Cannot read {file}')
 
-        # Thermal noise remove before slice assembly
-        denoised=snap_operator(
-            'ThermalNoiseRemoval',
-            product
-        )
+    # for file in files:
+    #     print(f'Reading {file.name}', flush=True)
 
-        products.append(denoised)
-        sources.append(denoised)
+    #     product=ProductIO.readProduct(str(file.resolve()))
 
-        check_memory()
+    #     if product is None:
+    #         raise RuntimeError(f'Cannot read {file}')
 
-    source_array=jpy.array(
-        'org.esa.snap.core.datamodel.Product',
-        sources
-    )
+    products.append(product)
 
-    print('Assembling slices...', flush=True)
-
-    assembled=GPF.createProduct(
-        'SliceAssembly',
-        HashMap(),
-        source_array
-    )
-    products.append(assembled)
-
-    print(
-        'Assembled dimensions: ',
-        assembled.getSceneRasterWidth(),
-        assembled.getSceneRasterHeight()
-    )
-
+    # Apply orbit-file
     orbit = snap_operator(
         'Apply-Orbit-File',
-        assembled
+        product
     )
     products.append(orbit)
-    check_memory()
 
-    # denoised = snap_operator(
-    #     'ThermalNoiseRemoval',
-    #     orbit
+
+    # Thermal noise remove before slice assembly
+    denoised=snap_operator(
+        'ThermalNoiseRemoval',
+        orbit
+    )
+    products.append(denoised)
+
+
+    # source_array=jpy.array(
+    #     'org.esa.snap.core.datamodel.Product',
+    #     sources
     # )
-    # products.append(denoised)
-    # check_memory()
+
+    # print('Assembling slices...', flush=True)
+
+    # assembled=GPF.createProduct(
+    #     'SliceAssembly',
+    #     HashMap(),
+    #     source_array
+    # )
+    # products.append(assembled)
+
+    # print(
+    #     'Assembled dimensions: ',
+    #     assembled.getSceneRasterWidth(),
+    #     assembled.getSceneRasterHeight()
+    # )
 
     calibrated = snap_operator(
         'Calibration',
@@ -135,16 +134,6 @@ def preprocess(files, products:list):
         selectedPolarisations='VV,VH'
     )
     products.append(calibrated)
-    check_memory()
-
-    # subset=snap_operator(
-    #     'Subset',
-    #     calibrated,
-    #     geoRegion=aoi_geometry,
-    #     copyMetadata=True
-    # )
-    # products.append(subset)
-    # check_memory()
 
     filtered = snap_operator(
         'Speckle-Filter',
@@ -154,7 +143,6 @@ def preprocess(files, products:list):
         filterSizeY=5
     )
     products.append(filtered)
-    check_memory()
 
     corrected = snap_operator(
         "Terrain-Correction",
@@ -166,112 +154,198 @@ def preprocess(files, products:list):
     )
     products.append(corrected)
 
+    check_memory()
+
     return corrected
 
-for date, files in files_by_date.items():
-    start=time.perf_counter()
-    products=[]
 
-    output=output_dir / f'S1A_{date}_VV_VH.tif'
+# for date, files in files_by_date.items():
+#     start=time.perf_counter()
+#     products=[]
 
-    if output.exists():
-        print(f'Skipping completed acquisition {date}')
-        continue
+#     output=output_dir / f'S1A_{date}_VV_VH.tif'
 
-    print(f'\nProcessing {date}', flush=True)
+#     if output.exists():
+#         print(f'Skipping completed acquisition {date}')
+#         continue
 
-    try:
-        processed=preprocess(files, products)
+#     print(f'\nProcessing {date}', flush=True)
 
-        print('Output bands:', list(processed.getBandNames()))
-        print('Writing GeoTIFF...', flush=True)
+#     try:
+#         processed=preprocess(files, products)
 
-        temporary=output.with_suffix('.partial.tif')
+#         print('Output bands:', list(processed.getBandNames()))
+#         print('Writing GeoTIFF...', flush=True)
 
-        ProductIO.writeProduct(
-            processed, 
-            str(temporary.resolve()),
-            "GeoTIFF-BigTIFF"
-        )
+#         temporary=output.with_suffix('.partial.tif')
 
-        temporary.replace(output)
+#         ProductIO.writeProduct(
+#             processed, 
+#             str(temporary.resolve()),
+#             "GeoTIFF-BigTIFF"
+#         )
 
-        elapsed=(time.perf_counter() - start) / 60
+#         temporary.replace(output)
 
-        print(f'Completed {date} in {elapsed:.2f} minutes')
+#         elapsed=(time.perf_counter() - start) / 60
 
-    finally:
-        for product in reversed(products):
-            product.dispose()
+#         print(f'Completed {date} in {elapsed:.2f} minutes')
+
+#     finally:
+#         for product in reversed(products):
+#             product.dispose()
         
-        products.clear()
-        gc.collect()
+#         products.clear()
+#         gc.collect()
 
-def main()-> None:
-    from dask.diagnostics import ProgressBar
-    from dask.utils import SerializableLock
+
+def process_acquisitions():
+
+    for date, files in files_by_date.items():
+
+        for file in files:
+            start=time.perf_counter()
+            products=[]
+
+            suffix=file.name.split('_')[-1].split('.')[0]
+
+            output=output_dir / f'S1A_{date}_{suffix}.tif'
+            temporary=output.with_suffix('.partial.tif')
+
+            if output.exists():
+                print(f"Skipping {output.name}")
+                continue
+
+            print(f"\nProcessing {date} | {suffix}", flush=True)
+
+            try:
+                processed=preprocess(file, products)
+
+                print("Bands:", list(processed.getBandNames()))
+                print("Writing GeoTIFF...", flush=True)
+
+                ProductIO.writeProduct(
+                    processed,
+                    str(temporary.resolve()),
+                    "GeoTIFF-BigTIFF"
+                )
+
+                temporary.replace(output)
+
+                elapsed_min=(time.perf_counter()-start) / 60
+
+                print(f'Completed in {elapsed_min:.2f} minutes')
+            
+            finally:
+                for product in reversed(products):
+                    product.dispose()
+
+                products.clear()
+                gc.collect()
+
+
+def plot_coverage():
+    import rasterio
+    import matplotlib.pyplot as plt
+
+    fig, axes=plt.subplots(2, 3, figsize=(15,9))
+
+    for row, (date, suffixes) in enumerate(acquisitions.items()):
+
+        for col, suffix in enumerate(suffixes):
+
+            file=output_dir / f'S1A_{date}_{suffix}.tif'
+
+            with rasterio.open(file) as src:
+                data=src.read(
+                    out_shape=(src.count, src.height // 30, src.width // 30),
+                    masked=True
+                ).filled(np.nan)
+
+                valid=(
+                    np.isfinite(data) & (data > 0)
+                ).all(axis=0)
+
+                ax=axes[row, col]
+                ax.set_title(
+                    f'{date} | {suffix}\n'
+                    f'Valid: {valid.mean()*200:.2f}%'
+                )
+                ax.axis('off')
+
+    plt.tight_layout()
+    plt.savefig(output_dir / 'coverage_check.png', dpi=200)
+    plt.show()
+
+
+# def calculate_changes()-> None:
+#     from dask.diagnostics import ProgressBar
+#     from dask.utils import SerializableLock
     
-    pre_file=output_dir/'S1A_20240608_VV_VH.tif'
-    post_file=output_dir/'S1A_20241006_VV_VH.tif'
-    delta_file=output_dir / 'S1A_2024_Jun_Oct_delta_dB_VV_VH.tif'
+#     # pre_file=output_dir/'S1A_20240608_VV_VH.tif'
+#     # post_file=output_dir/'S1A_20241006_VV_VH.tif'
+#     delta_file=output_dir / 'S1A_2024_Jun_Oct_delta_dB_VV_VH.tif'
 
-    chunks={'x':2048, 'y':2048}
+#     chunks={'x':2048, 'y':2048}
 
-    with(
-        rxr.open_rasterio(pre_file, masked=True, chunks=chunks)as pre, 
-        rxr.open_rasterio(post_file, masked=True, chunks=chunks) as post,
-    ):
+#     with(
+#         rxr.open_rasterio(pre_file, masked=True, chunks=chunks)as pre, 
+#         rxr.open_rasterio(post_file, masked=True, chunks=chunks) as post,
+#     ):
 
-        # print(f'Pre-Fire CRS: {pre.rio.crs}, Post-Fire CRS: {post.rio.crs}')
-        # print(f'Pre-Fire Resolution: {post.rio.resolution()}, Post-Fire Resolution: {post.rio.resolution()}')
+#         # print(f'Pre-Fire CRS: {pre.rio.crs}, Post-Fire CRS: {post.rio.crs}')
+#         # print(f'Pre-Fire Resolution: {post.rio.resolution()}, Post-Fire Resolution: {post.rio.resolution()}')
 
-        if pre.rio.crs != post.rio.crs:
-            raise ValueError('CRS mismatch')
+#         if pre.rio.crs != post.rio.crs:
+#             raise ValueError('CRS mismatch')
 
-        if not np.allclose(pre.rio.resolution(), post.rio.resolution()):
-            raise ValueError('Resolution mismatch')
+#         if not np.allclose(pre.rio.resolution(), post.rio.resolution()):
+#             raise ValueError('Resolution mismatch')
 
-        if pre.attrs.get('long_name') != post.attrs.get('long_name'):
-            raise ValueError('Band order mismatch')
+#         if pre.attrs.get('long_name') != post.attrs.get('long_name'):
+#             raise ValueError('Band order mismatch')
 
-        pre, post=xr.align(pre, post, join='inner')
+#         pre, post=xr.align(pre, post, join='inner')
 
-        if pre.sizes['x']==0 or pre.sizes['y']==0:
-            raise ValueError('Raster grids do not align, & requires reprojection')
+#         if pre.sizes['x']==0 or pre.sizes['y']==0:
+#             raise ValueError('Raster grids do not align, & requires reprojection')
 
-        # post=post.rio.reproject_match(pre)
-        # assert isinstance(post, xr.DataArray)
+#         # post=post.rio.reproject_match(pre)
+#         # assert isinstance(post, xr.DataArray)
 
-        valid=(
-            (pre>0)&
-            (post>0)&
-            np.isfinite(pre)&
-            np.isfinite(post)
-        ).all(dim='band')
+#         valid=(
+#             (pre>0)&
+#             (post>0)&
+#             np.isfinite(pre)&
+#             np.isfinite(post)
+#         ).all(dim='band')
 
-        # pre=pre.where(valid)
-        # post=post.where(valid)
+#         # pre=pre.where(valid)
+#         # post=post.where(valid)
 
-        pre_db=10*np.log10(pre.where(valid))
-        post_db=10*np.log10(post.where(valid))
+#         pre_db=10*np.log10(pre.where(valid))
+#         post_db=10*np.log10(post.where(valid))
 
-        delta_db= (post_db - pre_db).astype('float32')
-        delta_db=delta_db.rio.write_nodata(np.nan)
+#         delta_db= (post_db - pre_db).astype('float32')
+#         delta_db=delta_db.rio.write_nodata(np.nan)
         
-        with ProgressBar():
-            delta_db.rio.to_raster(
-                delta_file,
-                driver='GTiff',
-                compress='DEFLATE',
-                predictor=3,
-                tiled=True,
-                BIGTIFF='YES',
-                lock=SerializableLock()
-            )
-        pre.close()
-        post.close()
+#         with ProgressBar():
+#             delta_db.rio.to_raster(
+#                 delta_file,
+#                 driver='GTiff',
+#                 compress='DEFLATE',
+#                 predictor=3,
+#                 tiled=True,
+#                 BIGTIFF='YES',
+#                 lock=SerializableLock()
+#             )
+#         pre.close()
+#         post.close()
 
 
 if __name__ == '__main__':
-    main()
+    process_acquisitions()
+    plot_coverage()
+
+    #calculate_changes
 
