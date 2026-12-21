@@ -3,6 +3,8 @@ import time
 import numpy as np
 import xarray as xr
 import rioxarray as rxr
+
+"""Uncomment to clip sar data to """
 #from shapely.geometry import box
 
 #WKTReader=jpy.get_type('org.locationtech.jts.io.WKTReader')
@@ -26,7 +28,7 @@ print(f"Allocated heap: {runtime.totalMemory() / 1024**3:.2f} GB")
 print(f"Free heap: {runtime.freeMemory() / 1024**3:.2f} GB")
 
 data_dir=Path("./esa_sentinel_1_grd/sentinel1_downloads")
-output_dir=Path("./esa_sentinel_1_grd/gpf_test")
+output_dir=Path("./esa_sentinel_1_grd/processed_sar")
 output_dir.mkdir(parents=True, exist_ok=True)
 
 acquisitions={
@@ -76,26 +78,45 @@ def check_memory():
     print(f'Free: {runtime.freeMemory()/gb:.2f} GiB')
 
 
-def preprocess(file, products:list):
+def preprocess(files, products:list):
 
-    print(f'Reading {file.name}', flush=True)
+    sources=[]
 
-    #sources=[]
+    for file in files:
+        print(f'Reading {file.name}', flush=True)
 
-    product=ProductIO.readProduct(str(file.resolve()))
+        product=ProductIO.readProduct(str(file.resolve()))
 
-    if product is None:
-        raise RuntimeError(f'Cannot read {file}')
+        if product is None:
+            raise RuntimeError(f'Cannot read {file}')
+        products.append(product)
+        
+        # Thermal noise remove before slice assembly
+        denoised=snap_operator(
+            'ThermalNoiseRemoval',
+            orbit
+        )
+        products.append(denoised)
+        sources.append(denoised)
+    
+    source_array=jpy.array(
+        'org.esa.snap.core.datamodel.Product',
+        sources
+    )
 
-    # for file in files:
-    #     print(f'Reading {file.name}', flush=True)
-
-    #     product=ProductIO.readProduct(str(file.resolve()))
-
-    #     if product is None:
-    #         raise RuntimeError(f'Cannot read {file}')
-
-    products.append(product)
+    print('Assembling slices...', flush=True)
+    assembled=GPF.createProduct(
+        'SliceAssembly',
+        HashMap(),
+        source_array
+    )
+    products.append(assembled)
+    
+    print(
+        'Assembled dimensions: ',
+        assembled.getSceneRasterWidth(),
+        assembled.getSceneRasterHeight()
+    )
 
     # Apply orbit-file
     orbit = snap_operator(
@@ -103,35 +124,6 @@ def preprocess(file, products:list):
         product
     )
     products.append(orbit)
-
-
-    # Thermal noise remove before slice assembly
-    denoised=snap_operator(
-        'ThermalNoiseRemoval',
-        orbit
-    )
-    products.append(denoised)
-
-
-    # source_array=jpy.array(
-    #     'org.esa.snap.core.datamodel.Product',
-    #     sources
-    # )
-
-    # print('Assembling slices...', flush=True)
-
-    # assembled=GPF.createProduct(
-    #     'SliceAssembly',
-    #     HashMap(),
-    #     source_array
-    # )
-    # products.append(assembled)
-
-    # print(
-    #     'Assembled dimensions: ',
-    #     assembled.getSceneRasterWidth(),
-    #     assembled.getSceneRasterHeight()
-    # )
 
     calibrated = snap_operator(
         'Calibration',
@@ -165,91 +157,47 @@ def preprocess(file, products:list):
     return corrected
 
 
-# for date, files in files_by_date.items():
-#     start=time.perf_counter()
-#     products=[]
-
-#     output=output_dir / f'S1A_{date}_VV_VH.tif'
-
-#     if output.exists():
-#         print(f'Skipping completed acquisition {date}')
-#         continue
-
-#     print(f'\nProcessing {date}', flush=True)
-
-#     try:
-#         processed=preprocess(files, products)
-
-#         print('Output bands:', list(processed.getBandNames()))
-#         print('Writing GeoTIFF...', flush=True)
-
-#         temporary=output.with_suffix('.partial.tif')
-
-#         ProductIO.writeProduct(
-#             processed, 
-#             str(temporary.resolve()),
-#             "GeoTIFF-BigTIFF"
-#         )
-
-#         temporary.replace(output)
-
-#         elapsed=(time.perf_counter() - start) / 60
-
-#         print(f'Completed {date} in {elapsed:.2f} minutes')
-
-#     finally:
-#         for product in reversed(products):
-#             product.dispose()
-        
-#         products.clear()
-#         gc.collect()
-
-
 def process_acquisitions():
 
     for date, files in files_by_date.items():
+        start=time.perf_counter()
+        products=[]
 
-        for file in files:
-            start=time.perf_counter()
-            products=[]
+        output_filename=output_dir/f'S1A_{date}_VV_VH.tif'
 
-            suffix=file.name.split('_')[-1].split('.')[0]
+        if output_filename.exists():
+            print(f'Skipping completed acquistion {date}')
+            continue
 
-            output=output_dir / f'S1A_{date}_{suffix}.tif'
-            temporary=output.with_suffix('.partial.tif')
+        print(f"\nProcessing {date}", flush=True)
 
-            if output.exists():
-                print(f"Skipping {output.name}")
-                continue
+        try:
+            processed=preprocess(files, products)
 
-            print(f"\nProcessing {date} | {suffix}", flush=True)
+            print('Output bands:', list(processed.getBandNames()))
+            print('Writing GeoTIFF...', flush=True)
 
-            try:
-                processed=preprocess(file, products)
+            temporary=output_filename.with_suffix('.partial.tif')
 
-                print("Bands:", list(processed.getBandNames()))
-                print("Writing GeoTIFF...", flush=True)
+            GPF.writeProduct(
+                processed, 
+                str(temporary.resolve()),
+                "GeoTIFF-BigTIFF",
+                False,
+                ProgressMonitor.NULL
+            )
 
-                GPF.writeProduct(
-                    processed,
-                    str(temporary.resolve()),
-                    "GeoTIFF-BigTIFF",
-                    False,
-                    ProgressMonitor.NULL
-                )
+            temporary.replace(output_filename)
 
-                temporary.replace(output)
+            elapsed=(time.perf_counter() - start) / 60
 
-                elapsed_min=(time.perf_counter()-start) / 60
+            print(f'Completed {date} in {elapsed:.2f} minutes')
 
-                print(f'Completed in {elapsed_min:.2f} minutes')
-            
-            finally:
-                for product in reversed(products):
-                    product.dispose()
-
-                products.clear()
-                gc.collect()
+        finally:
+            for product in reversed(products):
+                product.dispose()
+            products.clear()
+            gc.collect
 
 
 def plot_coverage():
@@ -369,6 +317,6 @@ if __name__ == '__main__':
     
     process_acquisitions()
     #plot_coverage()
-
-    #calculate_changes
+    #virtual_mosaic()
+    #calculate_changes()
 
