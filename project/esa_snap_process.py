@@ -326,12 +326,13 @@ def calculate_changes()-> None:
 
 if __name__ == '__main__':
 
-    files_by_date={
-        "20240608": files_by_date["20240608"]
-    }
+    # files_by_date={
+    #     "20240608": files_by_date["20240608"],
+    #     "20241006": files_by_date["20241006"]
+    # }
     
-    process_acquisitions()
-    plot_coverage()
+    #process_acquisitions()
+    #plot_coverage()
     #virtual_mosaic()
-    #calculate_changes()
+    calculate_changes()
 
